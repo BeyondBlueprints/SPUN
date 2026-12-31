@@ -1,0 +1,84 @@
+{
+  "columns": [
+    {
+      "name": "TimeGenerated",
+      "type": "datetime"
+    },
+    {
+      "name": "ADORunNumber",
+      "type": "string"
+    },
+    {
+      "name": "Environment",
+      "type": "string"
+    },
+    {
+      "name": "ClusterResourceId",
+      "type": "string"
+    },
+    {
+      "name": "ChangeReference",
+      "type": "string"
+    },
+    {
+      "name": "StartedAtUtc",
+      "type": "datetime"
+    },
+    {
+      "name": "FinishedAtUtc",
+      "type": "datetime"
+    },
+    {
+      "name": "Component",
+      "type": "string"
+    },
+    {
+      "name": "Status",
+      "type": "string"
+    },
+    {
+      "name": "Reason",
+      "type": "string"
+    },
+    {
+      "name": "Location",
+      "type": "string"
+    },
+    {
+      "name": "SubscriptionId",
+      "type": "string"
+    },
+    {
+      "name": "ResourceGroup",
+      "type": "string"
+    },
+    {
+      "name": "ClusterName",
+      "type": "string"
+    },
+    {
+      "name": "SPUNOperation",
+      "type": "string"
+    },
+    {
+      "name": "PoolName",
+      "type": "string"
+    },
+    {
+      "name": "OldVersion",
+      "type": "string"
+    },
+    {
+      "name": "NewVersion",
+      "type": "string"
+    },
+    {
+      "name": "ScriptName",
+      "type": "string"
+    },
+    {
+      "name": "AzureOperationId",
+      "type": "string"
+    }
+  ]
+}

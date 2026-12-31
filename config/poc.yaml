@@ -1,0 +1,29 @@
+# Non-secret settings only. Fill in the existing Azure and ADO resource names.
+variables:
+  # Scheduled runs only. Complete these values before enabling a trigger.
+  maintenanceWeek: ''       # First, Second, Third, Fourth or Last
+  maintenanceDay: ''        # Full weekday name
+  maintenanceStartTime: ''  # HH:mm local
+  maintenanceEndTime: ''    # Earlier than start means the next day
+  maintenanceTimeZone: 'GMT Standard Time'  # London, including BST
+  environment: 'poc'
+  environmentType: 'Test'
+  agentPool: ''
+  # Manual Test only. For private AKS use false and 0 (ADO Business Hours).
+  useHostedTestAgent: 'true'
+  testWindowMinutes: '120'
+  # Set per environment. This reserve comes before the final 15 minutes for validation and reporting.
+  rollbackReserveMinutes: '30'
+  subscriptionId: ''
+  resourceGroup: ''
+  clusterName: ''
+  serviceConnection: ''
+  adoEnvironment: ''
+  applicationUrl: ''
+  # Configure approval and deployment hours on this ADO environment.
+  changeReference: ''
+  workloadsPath: 'config/workloads.json'
+  # Existing Logs Ingestion destination; no workspace keys are used.
+  logsIngestionEndpoint: ''
+  logsDcrImmutableId: ''
+  logsStreamName: ''

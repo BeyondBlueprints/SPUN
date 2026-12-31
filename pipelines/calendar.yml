@@ -1,0 +1,54 @@
+parameters:
+- name: windowSettings
+  type: object
+- name: target
+  type: string
+- name: previousStage
+  type: string
+jobs:
+- job: Calendar
+  displayName: Resolve approved ${{ parameters.target }} window
+  pool:
+    vmImage: $(buildVmImage)
+  steps:
+  - checkout: self
+    fetchDepth: 1
+    persistCredentials: false
+  - powershell: |
+      $ErrorActionPreference = 'Stop'
+      . ./scripts/Scheduler/Calendar.ps1
+      Publish-SpunCalendar
+    name: window
+    displayName: Calculate local maintenance date and UTC deadline
+    env:
+      SPUN_TARGET: ${{ parameters.target }}
+      SPUN_WEEK: ${{ parameters.windowSettings.week }}
+      SPUN_DAY: ${{ parameters.windowSettings.day }}
+      SPUN_START: ${{ parameters.windowSettings.start }}
+      SPUN_END: ${{ parameters.windowSettings.end }}
+      SPUN_ZONE: ${{ parameters.windowSettings.zone }}
+      ${{ if eq(parameters.target, 'Test') }}:
+        SPUN_BUILD_TOKEN: $(System.AccessToken)
+      ${{ else }}:
+        SPUN_TEST_DATE: $(testOpeningDate)
+  ${{ if eq(parameters.target, 'Production') }}:
+    variables:
+      testOpeningDate: $[ stageDependencies.${{ parameters.previousStage }}.Calendar.outputs['window.LocalDate'] ]
+
+# Agentless waits are split to stay below the per-job limit, including long months.
+- ${{ each part in split('First,Second', ',') }}:
+  - job: Wait${{ part }}
+    displayName: Wait for ${{ parameters.target }} window (${{ part }} part)
+    pool: server
+    timeoutInMinutes: 41760
+    ${{ if eq(part, 'First') }}:
+      dependsOn: Calendar
+    ${{ if eq(part, 'Second') }}:
+      # Second must follow the first even when there is no remaining delay.
+      dependsOn: [Calendar, WaitFirst]
+    variables:
+      waitMinutes: $[ dependencies.Calendar.outputs['window.${{ part }}'] ]
+    steps:
+    - task: Delay@1
+      inputs:
+        delayForMinutes: '$(waitMinutes)'

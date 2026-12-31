@@ -1,0 +1,69 @@
+# One run. Each deployment stage uses its own ADO environment approvals and scheduled YAML window.
+trigger: none
+# Opt in only after configuring both environments. Example monthly trigger (UTC).
+# schedules:
+# - cron: '0 8 1 * *'
+#   branches:
+#     include: [main]
+#   always: true
+pr: none
+appendCommitMessageToRunName: false
+parameters:
+- name: upgradeScope
+  displayName: 'Maintenance scope'
+  type: string
+  default: Full
+  values: [Full, AKS Version only, Node OS Image Version only, Istio Version only]
+- name: executionMode
+  displayName: 'Execution mode'
+  type: string
+  default: Plan only - Preview changes
+  values: [Plan only - Preview changes, Execute - Apply changes]
+- name: applicationUrlValidation
+  displayName: 'Application URL validation'
+  type: string
+  default: Enabled
+  values: [Enabled, Disabled]
+variables:
+- name: buildVmImage
+  value: 'windows-latest'
+- name: DeployArtifactName
+  value: 'spun-build'
+# The sample includes Test only. Supply Production settings privately before scheduling.
+- name: testTarget
+  value: poc
+- name: productionTarget
+  value: prod
+- name: effectivePlanOnly
+  value: $[and(ne(variables['Build.Reason'], 'Schedule'), ne('${{ parameters.executionMode }}', 'Execute - Apply changes'))]
+stages:
+- stage: Build
+  pool:
+    vmImage: $(buildVmImage)
+  jobs:
+  - job: Package
+    steps:
+    - template: pipelines/build.yml
+- template: pipelines/deploy.yml
+  parameters:
+    environment: ${{ variables.testTarget }}
+    environmentType: Test
+    ${{ if or(eq(variables['Build.Reason'], 'Schedule'), eq(parameters.upgradeScope, 'Full')) }}:
+      upgradeScope: Full
+    ${{ elseif eq(parameters.upgradeScope, 'AKS Version only') }}:
+      upgradeScope: AKSVersion
+    ${{ elseif eq(parameters.upgradeScope, 'Node OS Image Version only') }}:
+      upgradeScope: NodeOSImage
+    ${{ elseif eq(parameters.upgradeScope, 'Istio Version only') }}:
+      upgradeScope: Istio
+    skipApplicationUrlValidation: ${{ eq(parameters.applicationUrlValidation, 'Disabled') }}
+    previousStage: Build
+
+# Manual runs compile Build and Test only, so they need no Production settings.
+- ${{ if ne(variables['Build.Reason'], 'Manual') }}:
+  - template: pipelines/deploy.yml
+    parameters:
+      upgradeScope: Full
+      environment: ${{ variables.productionTarget }}
+      environmentType: Production
+      previousStage: Test

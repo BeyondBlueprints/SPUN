@@ -1,0 +1,220 @@
+parameters:
+- name: skipApplicationUrlValidation
+  type: boolean
+  default: false
+- name: upgradeScope
+  type: string
+  values: [Full, AKSVersion, NodeOSImage, Istio]
+- name: environment
+  type: string
+- name: environmentType
+  type: string
+  values: [Test, Production]
+- name: previousStage
+  type: string
+- name: maintenanceSteps
+  type: object
+  default:
+  - { id: Window, title: 'Validate change window and AKS connectivity' }
+  - { id: Infrastructure, title: 'Perform initial infrastructure validation' }
+  - { id: BeforeUrl, title: 'Validate application URL before maintenance' }
+  - { id: ControlPlane, title: 'AKS Version - Control Plane' }
+  - { id: SystemAKS, title: 'AKS Version - System Node Pools' }
+  - { id: UserAKS, title: 'AKS Version - User Node Pools' }
+  - { id: SystemImage, title: 'Node OS Image Version - System Node Pools' }
+  - { id: UserImage, title: 'Node OS Image Version - User Node Pools' }
+  - { id: Istio, title: 'Istio Version' }
+  - { id: FinalValidation, title: 'Perform final infrastructure validation' }
+  - { id: AfterUrl, title: 'Validate application URL after maintenance' }
+  - { id: Results, title: 'Generate maintenance results' }
+stages:
+- stage: ${{ parameters.environmentType }}
+  dependsOn: ${{ parameters.previousStage }}
+  # Environment checks run before the scheduled calendar jobs.
+  ${{ if eq(parameters.environmentType, 'Production') }}:
+    condition: and(succeeded(), eq(dependencies.${{ parameters.previousStage }}.result, 'Succeeded'), eq(variables['Build.Reason'], 'Schedule'), eq(variables['Build.SourceBranch'], 'refs/heads/main'), eq(variables['effectivePlanOnly'], 'False'))
+  ${{ else }}:
+    condition: and(succeeded(), or(eq(variables['Build.Reason'], 'Manual'), and(eq(variables['Build.Reason'], 'Schedule'), eq(variables['Build.SourceBranch'], 'refs/heads/main'))))
+  variables:
+  - template: ../config/${{ parameters.environment }}.yaml
+  jobs:
+  - ${{ if eq(variables['Build.Reason'], 'Schedule') }}:
+    - template: calendar.yml
+      parameters:
+        windowSettings:
+          week: ${{ variables.maintenanceWeek }}
+          day: ${{ variables.maintenanceDay }}
+          start: ${{ variables.maintenanceStartTime }}
+          end: ${{ variables.maintenanceEndTime }}
+          zone: ${{ variables.maintenanceTimeZone }}
+        target: ${{ parameters.environmentType }}
+        previousStage: ${{ parameters.previousStage }}
+  - deployment: Maintenance
+    ${{ if eq(variables['Build.Reason'], 'Schedule') }}:
+      dependsOn: [Calendar, WaitSecond]
+    displayName: SPUN ${{ parameters.environmentType }}
+    variables:
+      spunArtifactReady: 'false'
+      ${{ if eq(variables['Build.Reason'], 'Schedule') }}:
+        scheduledOpen: $[ dependencies.Calendar.outputs['window.OpenUtc'] ]
+        scheduledClose: $[ dependencies.Calendar.outputs['window.CloseUtc'] ]
+      spunNextTask: 'None'
+    timeoutInMinutes: 0  # SPUN enforces the deployment deadline.
+    cancelTimeoutInMinutes: 5
+    pool:
+      ${{ if and(eq(parameters.environmentType, 'Test'), eq(variables['Build.Reason'], 'Manual'), eq(variables.useHostedTestAgent, 'true')) }}:
+        vmImage: $(buildVmImage)
+      ${{ else }}:
+        name: $(agentPool)
+    environment: ${{ variables.adoEnvironment }}
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - checkout: none
+          - download: none
+          - task: DownloadBuildArtifacts@1
+            displayName: Download SPUN build artifact
+            inputs:
+              buildType: current
+              downloadType: single
+              artifactName: $(DeployArtifactName)
+              downloadPath: '$(Pipeline.Workspace)/spun-download/$(Build.BuildId)'
+              cleanDestinationFolder: true
+          - task: ExtractFiles@1
+            displayName: Extract SPUN deployment package
+            inputs:
+              archiveFilePatterns: '$(Pipeline.Workspace)/spun-download/$(Build.BuildId)/$(DeployArtifactName)/spun.zip'
+              destinationFolder: '$(System.DefaultWorkingDirectory)/spun'
+              cleanDestinationFolder: true
+          - task: PowerShell@2
+            displayName: Validate build artifact and execution attempt
+            inputs:
+              targetType: inline
+              script: |
+                $ErrorActionPreference = 'Stop'
+                if ($env:SYSTEM_STAGEATTEMPT -ne '1' -or $env:SYSTEM_JOBATTEMPT -ne '1') {
+                    throw 'SPUN-RERUN: Do not retry maintenance jobs or stages. Investigate the failure and use a new approved pipeline run.'
+                }
+                foreach ($file in @('spun/package.json', 'spun/scripts/PatchUpdater/Invoke-SpunPatchUpdater.ps1', 'spun/scripts/Notifier/Invoke-SpunNotifier.ps1')) {
+                    if (-not (Test-Path -LiteralPath (Join-Path $env:SYSTEM_DEFAULTWORKINGDIRECTORY $file) -PathType Leaf)) { throw 'Required SPUN artifact file is missing.' }
+                }
+                Write-Host '##vso[task.setvariable variable=spunArtifactReady]true'
+          - ${{ if eq(parameters.environmentType, 'Production') }}:
+            - task: DownloadBuildArtifacts@1
+              displayName: Download successful Test validation from this run
+              inputs:
+                buildType: current
+                downloadType: single
+                artifactName: spun-test-validation
+                downloadPath: '$(Pipeline.Workspace)/spun-evidence/$(Build.BuildId)'
+                cleanDestinationFolder: true
+          - ${{ if and(eq(parameters.environmentType, 'Test'), eq(variables['Build.Reason'], 'Manual'), eq(variables.useHostedTestAgent, 'true')) }}:
+            - task: PowerShell@2
+              displayName: Install kubelogin for Microsoft-hosted Test
+              inputs:
+                targetType: inline
+                script: |
+                  $ErrorActionPreference = 'Stop'
+                  $ProgressPreference = 'SilentlyContinue'
+                  # Update the version and the published Windows AMD64 ZIP checksum together.
+                  $version = '0.2.23'
+                  $expectedHash = '5a2e51d41e0ea8107c959d35d42ff2ac9cdb22b0586faddee34186bac2ee6342'
+                  $url = "https://github.com/Azure/kubelogin/releases/download/v$version/kubelogin-win-amd64.zip"
+                  $folder = Join-Path $env:AGENT_TEMPDIRECTORY 'spun-kubelogin'
+                  $zip = Join-Path $folder 'kubelogin.zip'
+                  New-Item -ItemType Directory -Path $folder -Force | Out-Null
+                  Write-Host "Downloading kubelogin $version from $url"
+                  Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip -TimeoutSec 120
+                  if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expectedHash) {
+                      throw "SHA256 mismatch for kubelogin $version. Installation stopped."
+                  }
+                  Expand-Archive -LiteralPath $zip -DestinationPath $folder -Force
+                  $bin = Join-Path $folder 'bin\windows_amd64'
+                  $info = & (Join-Path $bin 'kubelogin.exe') --version
+                  # This release prints the version tag on the git hash line.
+                  if ($LASTEXITCODE -ne 0 -or ($info -join ' ') -notmatch ('\bv?' + [regex]::Escape($version) + '(?=/|\s|$)')) {
+                      throw "Could not verify kubelogin $version. Output: $info"
+                  }
+                  Write-Host "Verified kubelogin $version. Adding it to the Test job PATH."
+                  Write-Host "##vso[task.prependpath]$bin"
+          # Each entry becomes an individual task on this deployment agent.
+          # Only the previous task can release the next eligible step, even after a component failure.
+          - ${{ each step in parameters.maintenanceSteps }}:
+            - task: AzureCLI@2
+              name: Spun${{ step.id }}
+              displayName: ${{ step.title }}
+              ${{ if ne(step.id, 'Window') }}:
+                condition: and(succeededOrFailed(), eq(variables['spunNextTask'], '${{ step.id }}'))
+              inputs:
+                azureSubscription: ${{ variables.serviceConnection }}
+                scriptType: ps
+                scriptLocation: scriptPath
+                scriptPath: '$(System.DefaultWorkingDirectory)/spun/scripts/Invoke-SpunDeployment.ps1'
+              env:
+                ${{ if eq(parameters.environmentType, 'Production') }}:
+                  SPUN_TEST_ENVIRONMENT: ${{ variables.testTarget }}
+                SPUN_ENVIRONMENT: ${{ parameters.environment }}
+                SPUN_ENVIRONMENT_TYPE: ${{ parameters.environmentType }}
+                SPUN_SUBSCRIPTION: $(subscriptionId)
+                SPUN_RESOURCE_GROUP: $(resourceGroup)
+                SPUN_CLUSTER: $(clusterName)
+                SPUN_URL: $(applicationUrl)
+                SPUN_WORKLOADS: $(workloadsPath)
+                SPUN_UPGRADE_SCOPE: ${{ parameters.upgradeScope }}
+                ${{ if and(eq(parameters.environmentType, 'Test'), eq(variables['Build.Reason'], 'Manual')) }}:
+                  SPUN_SKIP_URL: '${{ parameters.skipApplicationUrlValidation }}'
+                  SPUN_TEST_MINUTES: ${{ coalesce(variables.testWindowMinutes, '0') }}
+                ${{ else }}:
+                  SPUN_SKIP_URL: 'false'
+                  SPUN_TEST_MINUTES: '0'
+                SPUN_ROLLBACK_RESERVE_MINUTES: ${{ coalesce(variables.rollbackReserveMinutes, '0') }}
+                SPUN_PLAN_ONLY: $(effectivePlanOnly)
+                SPUN_LOGS_ENDPOINT: $(logsIngestionEndpoint)
+                SPUN_LOGS_DCR: $(logsDcrImmutableId)
+                SPUN_LOGS_STREAM: $(logsStreamName)
+                SPUN_CHANGE: $(changeReference)
+                SPUN_TASK: ${{ step.id }}
+                ${{ if eq(step.id, 'Window') }}:
+                  ${{ if eq(variables['Build.Reason'], 'Schedule') }}:
+                    SPUN_WINDOW_OPEN: $(scheduledOpen)
+                    SPUN_WINDOW_CLOSE: $(scheduledClose)
+                  ${{ else }}:
+                    SPUN_JOB_TOKEN: $(System.AccessToken)
+          - task: AzureCLI@2
+            displayName: Notifier - Send records to Log Analytics
+            ${{ if and(eq(parameters.environmentType, 'Test'), eq(variables['Build.Reason'], 'Manual')) }}:
+              condition: and(always(), eq(variables['spunArtifactReady'], 'true'))
+            ${{ else }}:
+              condition: and(always(), eq(variables['effectivePlanOnly'], 'False'), eq(variables['spunArtifactReady'], 'true'))
+            timeoutInMinutes: 3
+            inputs:
+              azureSubscription: ${{ variables.serviceConnection }}
+              scriptType: ps
+              scriptLocation: scriptPath
+              scriptPath: '$(System.DefaultWorkingDirectory)/spun/scripts/Notifier/Invoke-SpunNotifier.ps1'
+            env:
+              SPUN_ADO_RUN_NUMBER: $(Build.BuildNumber)
+              SPUN_PLAN_ONLY: $(effectivePlanOnly)
+              SPUN_ENVIRONMENT: ${{ parameters.environment }}
+              SPUN_ENVIRONMENT_TYPE: ${{ parameters.environmentType }}
+              SPUN_SUBSCRIPTION: $(subscriptionId)
+              SPUN_RESOURCE_GROUP: $(resourceGroup)
+              SPUN_CLUSTER: $(clusterName)
+              SPUN_CHANGE: $(changeReference)
+              SPUN_LOGS_ENDPOINT: $(logsIngestionEndpoint)
+              SPUN_LOGS_DCR: $(logsDcrImmutableId)
+              SPUN_LOGS_STREAM: $(logsStreamName)
+          - task: PublishBuildArtifacts@1
+            displayName: Publish maintenance results
+            condition: and(always(), eq(variables['spunArtifactReady'], 'true'))
+            inputs:
+              PathtoPublish: '$(Pipeline.Workspace)/spun-results/$(Build.BuildId)/${{ parameters.environment }}/$(System.StageAttempt)-$(System.JobAttempt)'
+              artifactName: 'spun-${{ parameters.environment }}-results-$(System.StageAttempt)-$(System.JobAttempt)'
+          - ${{ if eq(parameters.environmentType, 'Test') }}:
+            - task: PublishBuildArtifacts@1
+              displayName: Publish successful Test validation for Production
+              condition: and(succeeded(), eq(variables['effectivePlanOnly'], 'False'))
+              inputs:
+                PathtoPublish: '$(Pipeline.Workspace)/spun-results/$(Build.BuildId)/${{ parameters.environment }}/$(System.StageAttempt)-$(System.JobAttempt)/maintenance-result.json'
+                artifactName: spun-test-validation

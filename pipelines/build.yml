@@ -1,0 +1,52 @@
+steps:
+- checkout: self
+  displayName: Checkout SPUN repository
+  clean: true
+- task: PowerShell@2
+  displayName: Validate SPUN PowerShell scripts
+  inputs:
+    targetType: inline
+    script: |
+      $ErrorActionPreference = 'Stop'
+      # Run the suite with the same Pester API as Windows PowerShell 5.1.
+      Import-Module Pester -RequiredVersion 3.4.0 -ErrorAction Stop
+      $tests = Join-Path $env:SYSTEM_DEFAULTWORKINGDIRECTORY 'tests'
+      $report = Join-Path $env:AGENT_TEMPDIRECTORY 'SPUN-Pester.xml'
+      Write-Host 'Running SPUN automated tests offline. No cluster changes.'
+      # Quiet hides Pester progress. Stream 6 contains Write-Host from simulated maintenance.
+      $result = Invoke-Pester -Script $tests -Quiet -PassThru -OutputFormat NUnitXml -OutputFile $report 6>$null
+      if (-not $result.TotalCount) { throw 'No SPUN tests were discovered. Check tests.' }
+      $duration = $result.Time.ToString('hh\:mm\:ss')
+      Write-Host "Total $($result.TotalCount) | Passed $($result.PassedCount) | Failed $($result.FailedCount) | Skipped $($result.SkippedCount) | Pending $($result.PendingCount) | Duration $duration"
+      foreach ($test in $result.TestResult | Where-Object Result -eq 'Failed') {
+          $detail = "$($test.Describe) / $($test.Name) - $($test.FailureMessage) $($test.StackTrace)"
+          $detail = $detail -replace '[\r\n]+',' ' -replace '##vso\[|##\[','['
+          Write-Host "##[error]$detail"
+      }
+      if ($result.FailedCount) { throw 'SPUN validation failed. Review the failed tests in the Tests tab.' }
+- task: PublishTestResults@2
+  displayName: Publish automated script validation results
+  condition: succeededOrFailed()
+  inputs:
+    testResultsFormat: NUnit
+    searchFolder: '$(Agent.TempDirectory)'
+    testResultsFiles: 'SPUN-Pester.xml'
+    testRunTitle: 'SPUN PowerShell tests - $(Build.BuildNumber)'
+    failTaskOnFailedTests: true
+    failTaskOnFailureToPublishResults: true
+    failTaskOnMissingResultsFile: true
+- task: PowerShell@2
+  displayName: Package SPUN scripts and configuration
+  inputs:
+    filePath: '$(System.DefaultWorkingDirectory)/scripts/Build/Build-SpunArtifact.ps1'
+- task: ArchiveFiles@2
+  displayName: Archive SPUN deployment package
+  inputs:
+    rootFolderOrFile: '$(Build.ArtifactStagingDirectory)/spun-package'
+    includeRootFolder: false
+    archiveFile: '$(Build.ArtifactStagingDirectory)/publish/spun.zip'
+- task: PublishBuildArtifacts@1
+  displayName: Publish SPUN build artifact
+  inputs:
+    PathtoPublish: '$(Build.ArtifactStagingDirectory)/publish'
+    artifactName: '$(DeployArtifactName)'

@@ -1,0 +1,48 @@
+# Local documents and diagrams
+*.docx
+*.drawio
+
+# Local reference archives, drafts and rendered previews.
+*.zip
+*.pdf
+*.emf
+~$*
+*.bak
+*.tmp
+**/renders/
+**/previews/
+**/qa/
+
+# Build artifacts and execution evidence are published by ADO, not committed.
+artifacts/
+out/
+output/
+spun-build/
+spun-release/
+**/patch-result.json
+**/patch-status.json
+**/patch-plan.json
+**/maintenance-result.json
+**/maintenance-status.json
+**/maintenance-plan.json
+**/pester-results.xml
+**/TestResults/
+*.trx
+*.log
+coverage/
+
+# Local tooling, credentials and machine-specific files.
+.codex/
+.agents/
+.azure/
+.aws/
+.env
+.env.*
+!.env.example
+*.kubeconfig
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+**/azure-operations.json
